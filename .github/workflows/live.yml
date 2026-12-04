@@ -6,7 +6,7 @@
 name: live-data
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"   # every 15 min, off the busy :00/:15/:30/:45 marks (GitHub delays those most)
   workflow_dispatch:
     inputs:
       force:
