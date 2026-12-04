@@ -149,8 +149,9 @@ def ebay_token(cid, sec):
     r = json.loads(http(EB + "/identity/v1/oauth2/token", data=urllib.parse.urlencode({"grant_type": "client_credentials", "scope": "https://api.ebay.com/oauth/api_scope"}).encode(),
                         headers={"Authorization": "Basic " + auth, "Content-Type": "application/x-www-form-urlencoded"}, tries=2))
     return r["access_token"]
-def ebay_search(tok, q, filt, sort, limit=100):
-    params = {"q": q, "limit": str(limit), "filter": filt, "category_ids": CFG["ebay"]["category_ids"]}
+def ebay_search(tok, q, filt, sort, cat, limit=100):
+    params = {"q": q + " -japanese -proxy -custom -orica", "limit": str(limit), "filter": filt}
+    if cat: params["category_ids"] = cat
     if sort: params["sort"] = sort
     return jget(EB + "/buy/browse/v1/item_summary/search?" + urllib.parse.urlencode(params),
                 headers={"Authorization": "Bearer " + tok, "X-EBAY-C-MARKETPLACE-ID": "EBAY_GB", "X-EBAY-C-ENDUSERCTX": "contextualLocation=country%3DGB%2Czip%3D" + CFG["ebay"]["postcode"], "Accept-Language": "en-GB"}, tries=2)
@@ -158,6 +159,7 @@ def ebay_search(tok, q, filt, sort, limit=100):
 BAD = re.compile(r"\b(proxy|custom|fake|replica|orica|reprint|fan ?made|unofficial|digital|code cards?|online codes?|jumbo|oversized?|empty|no cards|box only|tin only|sleeves?|binder only|playmat|plush|figure|toy|coin only|deck box|art print|poster|sticker|metal card|gold card|gold plated)\b", re.I)
 GRADED = re.compile(r"\b(psa|bgs|cgc|ace|sgc|beckett|graded|slab|tag ?\d)\b", re.I)
 LOTW = re.compile(r"\b(job ?lot|joblot|collection|bundle of|bulk|binder|lot of|\d{2,5}\+? ?(?:x )?(?:pokemon )?cards|cards? lot|mixed lot|attic|loft|childhood)\b", re.I)
+LOTX = re.compile(r"\b(job ?lot|joblot|bulk|binder|lot of|\d{2,5}\+? ?(?:x )?(?:pokemon )?cards|attic|loft|childhood)\b", re.I)
 SEALED = re.compile(r"\b(booster box|display box|elite trainer box|\betb\b|booster bundle|ultra[- ]premium|\bupc\b|premium collection|booster pack|sealed pack|blister|tin)\b", re.I)
 JP = re.compile(r"\b(japanese|japan|jpn|\bjp\b|korean|chinese|s-chinese|t-chinese|thai|indonesian)\b", re.I)
 NUM = re.compile(r"(?<![\d/])([A-Z]{0,3}\d{1,3})\s*/\s*([A-Z]{0,3}\d{1,3})(?![\d/])")
@@ -224,7 +226,7 @@ def assess(it, kind, state, fx, idx, budget, wish):
         if GRADED.search(title): d["why"] = "graded copy of a wishlist card; raw comps do not apply"; d["call"] = "Watch"; return d
         if ref and live_v and max(ref, live_v) / min(ref, live_v) <= 2.5: val = min(ref, live_v); conf = True; d["value_basis"] = f"lower of wishlist ref £{ref:.0f} and live TCGdex £{live_v:.0f}"
         elif ref: val = ref; conf = False; d["value_basis"] = f"wishlist ref £{ref:.0f} (live prices disagree or missing)"
-    elif kind == "lot" or LOTW.search(title):
+    elif (kind == "lot" or LOTW.search(title)) and not (SEALED.search(title) and not LOTX.search(title)):
         d["kind"] = "lot"; m = re.search(r"(\d{2,5})\+?\s*(?:x\s*)?(?:pokemon\s*)?cards", title, re.I)
         if m: d["per_card"] = round(cost / int(m.group(1)), 3)
         d["call"] = "Watch" if (sellr.get("feedbackScore") or 0) < 150 or re.search(r"attic|loft|childhood|vintage|wotc|base set|old", title, re.I) else "Pass"
@@ -276,17 +278,18 @@ def deals_section(prev, state, fx, idx):
     end_soon = iso(NOW + dt.timedelta(hours=CFG["ebay"]["auction_hours"]))
     since = iso(NOW - dt.timedelta(hours=CFG["ebay"]["new_hours"]))
     base = "itemLocationCountry:GB,deliveryCountry:GB,priceCurrency:GBP,price:[3..3000]"
-    newf = f"{base},itemStartDate:[{since}]"; endf = f"{base},itemEndDate:[..{end_soon}]"
-    Q = [("wish", "pokemon (" + ",".join(mons) + ")", "buyingOptions:{FIXED_PRICE|BEST_OFFER}," + newf, "newlyListed"),
-         ("single", "pokemon (holo,vintage,wotc,shining,1st,neo,gold)", "buyingOptions:{FIXED_PRICE|BEST_OFFER}," + newf, "newlyListed"),
-         ("lot", "pokemon cards (joblot,lot,collection,bundle,binder,bulk,attic,loft)", "buyingOptions:{FIXED_PRICE|BEST_OFFER|AUCTION},sellerAccountTypes:{INDIVIDUAL}," + newf, "newlyListed"),
-         ("sealed", "pokemon sealed (booster,etb,elite,bundle,upc,collection)", "buyingOptions:{FIXED_PRICE|BEST_OFFER}," + newf, "newlyListed"),
-         ("wish", "pokemon (" + ",".join(mons) + ")", "buyingOptions:{AUCTION}," + endf, "endingSoonest"),
-         ("single", "pokemon (holo,vintage,wotc,joblot,collection)", "buyingOptions:{AUCTION}," + endf, "endingSoonest")]
+    newf = f"{base},itemStartDate:[{since}]"; endf = f"{base},itemEndDate:[..{end_soon}]"; C = CFG["ebay"]["categories"]
+    # (kind, keywords, filter, sort, category). buyingOptions only works with a LEAF category, so the lots search (no category) uses no buyingOptions filter.
+    Q = [("wish", "pokemon (" + ",".join(mons) + ")", "buyingOptions:{FIXED_PRICE|BEST_OFFER}," + newf, "newlyListed", C["singles"]),
+         ("single", "pokemon (holo,vintage,wotc,shining,1st,neo,gold)", "buyingOptions:{FIXED_PRICE|BEST_OFFER}," + newf, "newlyListed", C["singles"]),
+         ("lot", "pokemon cards (joblot,lot,collection,bundle,binder,bulk,attic,loft)", "sellerAccountTypes:{INDIVIDUAL}," + newf, "newlyListed", ""),
+         ("sealed", "pokemon (booster,etb,elite,bundle,upc,collection) sealed", "buyingOptions:{FIXED_PRICE|BEST_OFFER}," + newf, "newlyListed", C["sealed"]),
+         ("wish", "pokemon (" + ",".join(mons) + ")", "buyingOptions:{AUCTION}," + endf, "endingSoonest", C["singles"]),
+         ("single", "pokemon (holo,vintage,wotc,shining,1st,neo)", "buyingOptions:{AUCTION}," + endf, "endingSoonest", C["singles"])]
     seen = state.setdefault("seen", {}); items = {x["id"]: x for x in (prev or {}).get("items", []) if x.get("id")}
     budget = [CFG["ebay"]["tcgdex_lookups_per_run"]]; errs = []; scanned = 0; calls = 0
-    for kind, q, f, sort in Q:
-        try: r = ebay_search(tok, q, f, sort); calls += 1
+    for kind, q, f, sort, cat in Q:
+        try: r = ebay_search(tok, q, f, sort, cat); calls += 1
         except Exception as e: errs.append(f"{kind}: {str(e)[:140]}"); continue
         for it in r.get("itemSummaries", []) or []:
             scanned += 1; iid = it.get("itemId")

@@ -6,7 +6,10 @@
  "min_margin_gbp": 8.0,
  "min_margin_pct": 0.2,
  "ebay": {
-  "category_ids": "2536",
+  "categories": {
+   "singles": "183454",
+   "sealed": "261044"
+  },
   "postcode": "HG1",
   "new_hours": 3,
   "auction_hours": 3,
