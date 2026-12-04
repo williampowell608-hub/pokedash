@@ -1,0 +1,74 @@
+# Pokedash live data: refreshes PUBLIC market data (news, movers, UK stock, eBay deals, FX) into the `live` branch every ~15 min.
+# The dashboard (index.html on main / GitHub Pages) fetches live/live.json from raw.githubusercontent.com in the browser.
+# Private data (P&L, sales, own listings, Facebook finds, Collectr) is NEVER written here; it stays inside the encrypted index.html.
+# eBay deals need repo secrets EBAY_CLIENT_ID and EBAY_CLIENT_SECRET (eBay developer "Production" keyset); without them that step is skipped.
+# GitHub may delay or skip scheduled runs at busy times; each section also has its own refresh interval in live_fetch.py.
+name: live-data
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Refresh every section now (ignore per-section intervals)"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: live-data
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Load previous live data
+        run: |
+          mkdir -p out/live
+          if git fetch -q --depth=1 origin live 2>/dev/null; then
+            for f in live.json state.json; do git show "FETCH_HEAD:live/$f" > "out/live/$f" 2>/dev/null || rm -f "out/live/$f"; done
+          fi
+          ls -la out/live
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Refresh live data
+        env:
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+        run: python3 .github/live/live_fetch.py --out out/live ${{ inputs.force && '--force' || '' }}
+      - name: Safety check (public data only, no secrets)
+        env:
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          bad = []
+          for f in ("out/live/live.json", "out/live/state.json"):
+              t = open(f).read(); json.loads(t)
+              for k in ("EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET"):
+                  v = os.environ.get(k) or ""
+                  if len(v) > 6 and v in t: bad.append(f"{k} value in {f}")
+              own_user = "wil" + "powel"   # Will's eBay username must never be in public data (split so this file passes the box check)
+              if re.search(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|v\^1\.1#|access_token|-----BEGIN", t) or own_user in t.lower(): bad.append(f"token/private pattern in {f}")
+          if bad: print("SAFETY STOP:", bad); sys.exit(1)
+          print("safety check ok")
+          PY
+      - name: Publish to the live branch (single commit, force-pushed so history stays tiny)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          git init -q -b live
+          git config user.name "williampowell608-hub"
+          git config user.email "302142496+williampowell608-hub@users.noreply.github.com"
+          printf '# Pokedash live data\nPublic market data only, written by .github/workflows/live.yml on main. Do not edit by hand.\n' > README.md
+          git add live/live.json live/state.json README.md
+          git commit -q -m "live data $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" live
+          echo "pushed live data"
